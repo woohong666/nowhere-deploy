@@ -8,6 +8,19 @@ and its own `SCRIPT_VERSION` is stated in each heading.
 
 ## [Unreleased]
 
+### Nowhere V3 manager (`nowhere-v3.sh`) — v1.6.1
+
+#### 🔄 Changed
+- **Stable core default moved to v3.4.0** (2026-11-24). Existing service URLs, shared keys and certificates remain valid; the default Morph cipher is still ChaCha20-IETF.
+- **Morph cipher selection**: `--cipher chacha|aes` and the URL parameter `cipher=aes` select AES-128-CTR. AES requires core >= 3.4.0 on **both** peers, is refused on older cores before any change, and is preserved by `build`, `configure`, `preview`, `links` and generic share links. `chacha` remains the default and is normally omitted from URLs.
+- `links`/`shares`/`fingerprint`/probe links carry `cipher=aes` when configured; mixing ciphers is not supported by the core and is documented as a both-ends setting.
+- The unpublished Grade extension (`morph=2`) is deliberately not adopted; `morph` remains `0|1`.
+
+#### ✅ Tests / Docs
+- `test_330.py` now has 23 offline checks, adding the cipher version gate, URL build and link/share propagation.
+- `test_core_sync.py` and `test_152.py` track the 1.6.1 default/version; README (EN/zh-CN) and acceptance checklist document v3.4.0 and `--cipher`.
+- Native smoke now runs in CI with the pinned v3.4.0 binary and includes TCP/UDP `cipher=aes` cases (20 scenarios, 120 sessions).
+
 ### Nowhere V3 manager (`nowhere-v3.sh`) — v1.6.0
 
 - Add persistent TLS Egress/Portal pending-pool limits and handshake/Flow setup timeouts, with CLI overrides, explicit `default` clearing and redacted previews.

@@ -729,7 +729,7 @@ sudo bash nowhere-v3.sh install --public-host relay.example.com \
   --tls-key /etc/letsencrypt/live/relay.example.com/privkey.pem
 
 # Pin a version / port / key
-sudo bash nowhere-v3.sh install --version v3.3.0 --endpoint '*:8443' \
+sudo bash nowhere-v3.sh install --version v3.4.0 --endpoint '*:8443' \
   --key "$(openssl rand -hex 16)"
 ```
 
@@ -758,7 +758,7 @@ nh                                 # or just reopen the menu with the shortcut
 
 - **Vector**: save the printed `vector://` URL into a `600` file and run `sudo bash nowhere-v3.sh install --url-file /root/vector-v3.url` (SOCKS5 on `127.0.0.1:1083`).
 - **Egress** (a remote exit using an outbound QUIC or TLS connection): install the Portal with `--out egress`, move the printed `egress://` URL to the exit host, and `install --url-file` it there. Core v3.3.0 supports multiple Egress registrations across TLS and QUIC through one FIFO registry. If none is available, flows wait within the setup deadline; there is no fallback to direct access or automatic retry after carrier selection.
-- **Tracking v3.x**: the default is pinned to the verified stable `v3.3.0`; `upgrade --version latest-v3` follows the newest stable release; `upgrade --version latest-v3-prerelease` (or an explicit tag plus `--allow-prerelease`) opts in to prereleases, warns before installing, and can be reverted with `rollback`. Core v3.2.0+ requires authenticated Morph TCP Preludes and rejects legacy TCP clients, so verify every TCP client (native Vector >= 3.1.0; third-party clients must explicitly support the Authenticated Prelude) before upgrading a Portal. UDP/QUIC is unaffected.
+- **Tracking v3.x**: the default is pinned to the verified stable `v3.4.0`; `upgrade --version latest-v3` follows the newest stable release; `upgrade --version latest-v3-prerelease` (or an explicit tag plus `--allow-prerelease`) opts in to prereleases, warns before installing, and can be reverted with `rollback`. Core v3.2.0+ requires authenticated Morph TCP Preludes and rejects legacy TCP clients, so verify every TCP client (native Vector >= 3.1.0; third-party clients must explicitly support the Authenticated Prelude) before upgrading a Portal. UDP/QUIC is unaffected.
 - **TLS Egress** (core >= 3.3.0 on both peers): an Egress URL with `/tcp:PORT` (for example `egress://KEY@relay.example/tcp:2000?pin=…`) registers over TLS instead of QUIC. A Portal with `out=egress` may now use TCP-only listeners; the manager refuses TLS Egress on older cores before any change is made, and `links` prints the TCP Egress URL only for a stable core >= 3.3.0.
 - **UDP Prelude**: `--morph-udp-prelude default|fade|full8|low7` (core >= 3.3.0). `default` leaves the core default (`fade`) in place; explicit values are persisted and must be cleared (`--morph-udp-prelude default`) before any downgrade below 3.3.0.
 
@@ -818,7 +818,7 @@ all previous CLI options remain supported.
 
 `versions` lists every available stable tag; fewer than ten upstream releases
 means fewer than ten results, never invented tags. The default is the stable
-`v3.3.0`; `latest-v3` and `versions` never select prereleases. An explicit
+`v3.4.0`; `latest-v3` and `versions` never select prereleases. An explicit
 prerelease tag requires `--allow-prerelease`, or use `latest-v3-prerelease`
 to opt in;
 `upgrade --version latest-v3` explicitly opts in. Self-update takes the management
@@ -858,6 +858,8 @@ Timeouts accept whole positive milliseconds or seconds from 1 ms to 24 hours (fo
 Omitted options preserve saved values. `default` removes the corresponding environment override, allowing the core to choose its default. Overrides are stored in `manager.conf`, included in backups and previews, and preserved by upgrades. Restore validates them before changes (including `--dry-run`); restoring an older backup without these fields clears them. Failed activation restores the previous configuration and unit. Pool settings do not need to match across peers. Configure each host for its role; duration settings apply to all roles.
 
 `tests/test_runtime.py` covers boundaries, CLI precedence, persistence, clearing, previews, downgrade rejection, backup restore and activation rollback. Native CI also runs with small explicit pools (Egress 2, Portal 4) and explicit handshake/setup deadlines.
+
+`--cipher` accepts `chacha|aes` (default `chacha`). `aes` selects AES-128-CTR for Morph and requires core ≥ v3.4.0 on both peers; it is refused on older cores and must match at both ends. Grade/`morph=2` is not published and is not supported yet.
 
 `links` emits native Vector/Egress URLs (no pin when the certificate is system-CA verified, otherwise a leaf pin) and one share per carrier:
 `nowhere://KEY@host:port?net=tcp|udp&morph=0|1#NAME`.
@@ -1022,14 +1024,14 @@ adds the 16 focused checks from the 1.5.1/1.4.1 batch (atomic backup fallback,
 metadata normalization, piped execution, version-parameterized ACME and
 certificate-status failures); `tests/test_core_sync.py` covers the pinned core
 default, prerelease policy, the opt-in prerelease install path and `fade`
-validation order (12 offline checks). `tests/test_330.py` covers the core 3.3
+validation order (12 offline checks). `tests/test_330.py` covers the core 3.3/3.4
 rules: TLS Egress gating (including prerelease cores), fail-closed links,
 UDP Prelude persistence and refusal on older cores, transactional rollback,
-cleanup and install refusals, and symlinked release roots (20 offline checks).
+cleanup and install refusals, symlinked release roots, and the Morph cipher gate/build/links (23 offline checks).
 `tests/test_152.py` covers the 1.5.2 fixes: duplicate URL keys (including
 percent-encoded equivalents), atomic `manager.conf` publication, and renewal
 runner sync on self-update (7 offline checks).
-`tests/smoke_native.py` verifies actual SOCKS5 TCP and UDP payload round trips in CI using the pinned official v3.3.0 binary, verified against a fixed SHA-256 digest before extraction. It covers 18 scenarios: TLS/QUIC Vector × direct/TLS Egress/QUIC Egress × `fade`/`full8`/`low7`. Each scenario opens three TCP and three UDP sessions (108 total), checks exact payloads, TCP half-close, and UDP payloads up to 4096 bytes. The TLS-only case uses a TCP-only Portal. Repeated flows exercise TLS standby replenishment and QUIC connection reuse; this is not a load or pool-capacity test. Run locally with `python3 tests/smoke_native.py --binary /path/to/verified/nowhere` (Python 3.10+, OpenSSL, and loopback sockets required). All targets are local echo servers; no root or external target is needed.
+`tests/smoke_native.py` verifies actual SOCKS5 TCP and UDP payload round trips in CI using the pinned official v3.4.0 binary, verified against a fixed SHA-256 digest before extraction. It covers 20 scenarios: TLS/QUIC Vector × direct/TLS Egress/QUIC Egress × `fade`/`full8`/`low7`, plus TCP and UDP AES (`cipher=aes`) cases. Each scenario opens three TCP and three UDP sessions (120 total), checks exact payloads, TCP half-close, and UDP payloads up to 4096 bytes. The TLS-only case uses a TCP-only Portal. Repeated flows exercise TLS standby replenishment and QUIC connection reuse; this is not a load or pool-capacity test. Run locally with `python3 tests/smoke_native.py --binary /path/to/verified/nowhere` (Python 3.10+, OpenSSL, and loopback sockets required). All targets are local echo servers; no root or external target is needed.
 
 **Deployment integration still requires manual acceptance.** Native traffic is covered automatically; real install, upgrade, and systemd flows are not exercised by the sandbox suite. Run
 [`ACCEPTANCE.md`](ACCEPTANCE.md) on a throwaway VPS before relying on a release.

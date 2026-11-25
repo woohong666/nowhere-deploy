@@ -279,9 +279,9 @@ id nowhere-v2 2>&1                      # 应不存在
 > 没有 NW3 客户端时，用官方二进制自测：`nowhere-v3 probe '<vector-url>' example.com:443`。
 
 ```bash
-# 1) 新建 V3 Portal（默认固定稳定版 v3.3.0）；有域名证书时直接给 --cert/--tls-key，
+# 1) 新建 V3 Portal（默认固定稳定版 v3.4.0）；有域名证书时直接给 --cert/--tls-key，
 #    不传则自动生成持久自签 PEM（pin 永久稳定，不会随重启变化）
-sudo bash nowhere-v3.sh install --version v3.3.0 --public-host <公网IP或域名>
+sudo bash nowhere-v3.sh install --version v3.4.0 --public-host <公网IP或域名>
 sudo bash nowhere-v3.sh doctor
 sudo bash nowhere-v3.sh links        # 输出 Vector / Egress URL（均自带 pin）
 sudo bash nowhere-v3.sh telemetry    # 只读统计；NW3 没有 TUI
@@ -335,6 +335,11 @@ sudo bash nowhere-v3.sh telemetry    # 只读统计；NW3 没有 TUI
   - Portal 升级到 ≥v3.2.0 且 `morph=1` 时必须显示 Morph TCP 认证前导兼容提示，且输出中不得出现共享密钥。
   - 回滚与清理（发布根目录含符号链接）：`rollback` 必须切换到真正的上一版本（不得空操作却报告成功）；清理不得删除当前正在使用的版本。
   - 升级 Portal 前，先确认所有 TCP 客户端支持认证前导（原生 Vector ≥3.1.0；第三方客户端须明确支持）；UDP/QUIC 客户端不受影响。
+- 内核 3.4 与 Cipher 回归（v1.6.1）：
+  - `install`/`upgrade` 默认应为 **v3.4.0**；旧 URL/密钥/证书继续有效，默认 cipher 仍为 `chacha`。
+  - `--cipher chacha|aes`：`aes` 必须两端内核均 ≥v3.4.0，旧内核在任何改动前拒绝；两端 cipher 必须一致。
+  - `cipher=aes` 的 URL 经 `build`/`links`/`shares`/`configure` 后必须保留；非法值应拒绝；默认 `chacha` 不应强制写入 URL。
+  - Grade/`morph=2` 尚未发布，管理器应继续只接受 `morph=0|1`。
 - 自更新与元数据回归（v1.5.2）：
   - `self-update` 必须先取得管理锁；存在 `cert-timer` 续期副本（`/opt/nowhere-v3/manager/nowhere-v3.sh`）时应同步为 `0700`；副本同步失败必须返回非零、保留原备份并提示重跑 `cert-timer`；未安装定时任务时**不得创建**该副本。相同版本的自更新不刷新副本，手动替换后需执行 `cert-timer`。
   - 重复 URL 查询键（`morph=1&morph=0`、`morph=1&%6dorph=0`、`out=direct&out=egress`、`tls=0&tls=1`）必须在任何改动前拒绝，且报错不回显参数值。
@@ -407,7 +412,7 @@ V3 core 版本  : （grep '^tag:' /opt/nowhere-v3/current/RELEASE-INFO）
 
 ### Native NW3 traffic regression
 
-CI runs `python3 tests/smoke_native.py` with a SHA-256-verified official v3.3.0 core. Locally pass `--binary /path/to/verified/nowhere`. All traffic uses loopback echo servers. Expect 18 scenarios and 108 TCP/UDP sessions covering both Vector carriers, direct/TLS Egress/QUIC Egress routes, and all three Prelude policies. Assertions check payload integrity, TCP half-close and UDP payloads up to 4096 bytes. This does not certify load limits, multi-Egress scheduling, systemd deployment, ACME or third-party client compatibility.
+CI runs `python3 tests/smoke_native.py` with a SHA-256-verified official v3.4.0 core. Locally pass `--binary /path/to/verified/nowhere`. All traffic uses loopback echo servers. Expect 20 scenarios and 120 TCP/UDP sessions covering both Vector carriers, direct/TLS Egress/QUIC Egress routes, all three Prelude policies, and TCP/UDP `cipher=aes`. Assertions check payload integrity, TCP half-close and UDP payloads up to 4096 bytes. This does not certify load limits, multi-Egress scheduling, systemd deployment, ACME or third-party client compatibility.
 
 ### Runtime overrides (v1.6.0)
 

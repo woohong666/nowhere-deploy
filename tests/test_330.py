@@ -105,4 +105,16 @@ class Core330(unittest.TestCase):
   cur.symlink_to(os.path.realpath(active),target_is_directory=True)
   r=self.runsh(3,'KEEP_RELEASES=3; cleanup_old_releases');self.assertEqual(r.returncode,0,r.stderr)
   self.assertTrue(os.path.isdir(os.path.realpath(cur)),'active release was pruned')
+ def test_cipher_gate_requires_340(self):
+  r=self.runsh(3,f'v3_url validate-core "portal://{self.key}@*/tcp:2083?cipher=aes" v3.3.0');self.assertNotEqual(r.returncode,0)
+  r=self.runsh(3,f'v3_url validate-core "portal://{self.key}@*/tcp:2083?cipher=aes" v3.4.0');self.assertEqual(r.returncode,0,r.stderr)
+  r=self.runsh(3,f'v3_url validate-core "portal://{self.key}@*/tcp:2083?cipher=bogus" v3.4.0');self.assertNotEqual(r.returncode,0)
+ def test_cipher_build_and_links(self):
+  r=self.runsh(3,f'v3_url build portal {self.key} "*:2083" 1 direct "" "" "" "" "" aes');self.assertEqual(r.returncode,0,r.stderr);self.assertIn('cipher=aes',r.stdout)
+  url=f'portal://{self.key}@*/tcp:2083/udp:2083?cipher=aes';pin='b'*64
+  r=self.runsh(3,f'v3_url links "{url}" example.test {pin} v3.4.0');self.assertEqual(r.returncode,0,r.stderr);self.assertIn('cipher=aes',r.stdout);self.assertTrue(all('cipher=aes' in x for x in r.stdout.splitlines() if x.startswith('Vector ')))
+  r=self.runsh(3,f'v3_url shares "{url}" example.test Name');self.assertEqual(r.returncode,0,r.stderr);self.assertIn('cipher=aes',r.stdout)
+ def test_cipher_loaded_from_url(self):
+  (self.d/'etc/url.conf').write_text(f'portal://{self.key}@*/tcp:2083?cipher=aes')
+  r=self.runsh(3,'load_config_fields; [[ "$CIPHER" == aes ]]');self.assertEqual(r.returncode,0,r.stderr)
 if __name__=='__main__':unittest.main(verbosity=2)

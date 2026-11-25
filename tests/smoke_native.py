@@ -138,12 +138,13 @@ def udp_roundtrip(socks_port, target_port):
                 raise RuntimeError('UDP source, header or payload mismatch')
 
 
-def run_case(binary, directory, pin, carrier, egress, policy, targets):
+def run_case(binary, directory, pin, carrier, egress, policy, targets, cipher=None):
     portal_port, socks_port = free_port(), free_port()
     while socks_port == portal_port:
         socks_port = free_port()
     key = secrets.token_hex(16)
-    label = f'{carrier} -> {egress or "direct"}, Prelude={policy}'
+    label = f'{carrier} -> {egress or "direct"}, Prelude={policy}' + (f', cipher={cipher}' if cipher else '')
+    cq = '&cipher=aes' if cipher else ''
     env = {k: v for k, v in os.environ.items() if not k.startswith('NOW_')}
     env.update(NOW_MORPH_TCP_PRELUDE=policy, NOW_MORPH_UDP_PRELUDE=policy,
                NOW_HANDSHAKE_TIMEOUT='3s', NOW_FLOW_SETUP_TIMEOUT='8s',
@@ -152,7 +153,7 @@ def run_case(binary, directory, pin, carrier, egress, policy, targets):
     endpoint = f'/tcp:{portal_port}'
     if carrier == 'udp' or egress == 'udp':
         endpoint += f'/udp:{portal_port}'
-    portal = f'portal://{key}@127.0.0.1{endpoint}?tls=2&crt={directory}/cert.pem&key={directory}/key.pem&morph=1'
+    portal = f'portal://{key}@127.0.0.1{endpoint}?tls=2&crt={directory}/cert.pem&key={directory}/key.pem&morph=1' + cq
     if egress:
         portal += '&out=egress'
     processes = []
@@ -163,8 +164,8 @@ def run_case(binary, directory, pin, carrier, egress, policy, targets):
             start(portal)
             wait_listener(portal_port, processes)
             if egress:
-                start(f'egress://{key}@127.0.0.1/{egress}:{portal_port}?pin={pin}&morph=1')
-            start(f'vector://{key}@127.0.0.1/{carrier}:{portal_port}?pin={pin}&morph=1&in=127.0.0.1:{socks_port}')
+                start(f'egress://{key}@127.0.0.1/{egress}:{portal_port}?pin={pin}&morph=1' + cq)
+            start(f'vector://{key}@127.0.0.1/{carrier}:{portal_port}?pin={pin}&morph=1&in=127.0.0.1:{socks_port}' + cq)
             wait_listener(socks_port, processes)
             # Repeated fresh flows exercise TLS standby replenishment and QUIC reuse.
             for _ in range(3):
@@ -189,7 +190,7 @@ def run_case(binary, directory, pin, carrier, egress, policy, targets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, default=ROOT / 'upstream/v3.3.0/nowhere')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'upstream/v3.4.0/nowhere')
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
@@ -202,7 +203,9 @@ def main():
             for carrier in ('tcp', 'udp'):
                 for egress in (None, 'tcp', 'udp'):
                     run_case(binary, directory, pin, carrier, egress, policy, targets)
-    print('18 native scenarios passed (108 TCP/UDP sessions); no production or systemd changes')
+        for carrier in ('tcp', 'udp'):
+            run_case(binary, directory, pin, carrier, None, 'full8', targets, 'aes')
+    print('20 native scenarios passed (120 TCP/UDP sessions); no production or systemd changes')
 
 
 if __name__ == '__main__':

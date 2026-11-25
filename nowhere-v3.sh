@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Nowhere V3 isolated manager v1.6.0
+# Nowhere V3 isolated manager v1.6.1
+# v1.6.1: stable core v3.4.0; Morph cipher selection (chacha|aes) in URLs,
+#   links and version gates. Grade/morph=2 remains unpublished and is not adopted.
 # v1.6.0: validated persistent TLS pool limits and operation timeouts.
 # v1.5.2: renewal runner sync on self-update; reject duplicate URL keys;
 #   atomic, fsynced metadata publication.
@@ -30,9 +32,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 set -Eeuo pipefail
 umask 077
-readonly SCRIPT_VERSION="1.6.0"
+readonly SCRIPT_VERSION="1.6.1"
 readonly SCRIPT_CHANNEL="v3"
-readonly DEFAULT_CORE_VERSION="v3.3.0"
+readonly DEFAULT_CORE_VERSION="v3.4.0"
 readonly UPSTREAM_REPO="NodePassProject/Nowhere"
 readonly SERVICE_NAME="nowhere-v3" RUN_USER="nowhere-v3" RUN_GROUP="nowhere-v3"
 readonly INSTALL_ROOT="/opt/nowhere-v3"
@@ -66,6 +68,7 @@ EGRESS_TLS_POOL_MAX=''
 PORTAL_TLS_IDLE_MAX=''
 HANDSHAKE_TIMEOUT=''
 FLOW_SETUP_TIMEOUT=''
+CIPHER=''
 PUBLIC_HOST=''
 ROLE=portal
 KEY=''
@@ -465,6 +468,8 @@ v3_url() {
 import sys,re,urllib.parse as U,ipaddress,os
 op=sys.argv[1]
 MESSAGES={'Invalid IPv6': 'IPv6地址无效', 'Invalid host': '主机地址无效', 'Invalid port': '端口无效', 'Invalid carrier path': '载波路径无效', 'Invalid endpoint': '端点无效', 'Duplicate or missing carrier': '载波重复或缺失', 'V3 client must select one carrier': 'V3客户端必须选择单一载波', 'Egress requires QUIC/udp': 'Egress必须使用QUIC/udp', 'Address family conflict': '地址族冲突', 'SOCKS credentials must encode reserved characters': 'SOCKS凭据中的保留字符必须编码', 'Invalid SOCKS credentials': 'SOCKS凭据无效', 'SOCKS requires HOST:PORT': 'SOCKS必须使用HOST:PORT', 'Whitespace/control in URL': 'URL含空白或控制字符', 'Invalid percent encoding': '百分号编码无效', 'Invalid URL': 'URL无效', 'Invalid role URL': '角色URL无效', 'NW3 key must be exactly 32 lowercase hex characters': 'NW3密钥必须为32位小写十六进制', 'Unsupported V3 option; old NW2 and unknown parameters are refused': '不支持的V3参数；拒绝NW2及未知参数', 'Invalid morph': 'Morph无效', 'Rate must be an integer in 0..2147483647': '速率必须为0..2147483647整数', 'Conflicting source bindings': '出站源地址参数冲突', 'Invalid source IP': '出站源IP无效', 'Invalid source family': '出站源地址族无效', 'Invalid TLS mode': 'TLS模式无效', 'PEM paths required': '必须提供PEM路径', 'PEM paths must be absolute': 'PEM路径必须为绝对路径', 'PEM paths require tls=2': 'PEM路径要求tls=2', 'Egress output forbids dial options': 'Portal的egress出口禁止dial参数', 'TLS Egress requires core v3.3.0 or newer on both peers': 'TLS Egress 需要 Portal 与 Egress 两端内核均为 v3.3.0 或更新版本', 'Explicit core version required for compatibility validation': '兼容性校验需要明确的内核版本', 'Pin must be 64 lowercase hex characters': 'pin必须为64位小写十六进制', 'Invalid SNI': 'SNI无效', 'Vector requires in=': 'Vector必须指定in=', 'Links require Portal': '链接操作要求Portal角色', 'Verified local certificate pin required': '必须取得可信的本机证书pin', 'Fingerprint inspection requires a TCP listener or persistent PEM': '指纹探测需要TCP监听或持久PEM证书', 'V3 configuration OK': 'V3配置校验通过'}
+MESSAGES['Invalid cipher']='Morph加密算法必须为chacha|aes'
+MESSAGES['Cipher option requires core v3.4.0 or newer on both peers']='Morph加密算法参数需要两端内核均为 v3.4.0 或更新版本'
 MESSAGES['Duplicate URL option']='URL 参数重复（包括编码后等价的参数名）'
 def msg(m):return MESSAGES.get(m,m) if os.environ.get('NOWHERE_MANAGER_LANG')=='zh' else m
 def fail(m): raise SystemExit(msg(m))
@@ -534,10 +539,11 @@ def validate(raw):
         rawq[k]=v
     try:q={k:U.unquote(v,errors='strict') for k,v in rawq.items()}
     except UnicodeError:fail('Invalid percent encoding')
-    common={'morph','rate','etar'}
+    common={'morph','cipher','rate','etar'}
     allowed=common|({'out','tls','crt','key','dial','dial4','dial6'} if role=='portal' else {'in','sni','pin'} if role=='vector' else {'sni','pin','dial','dial4','dial6'})
     if set(q)-allowed:fail('Unsupported V3 option; old NW2 and unknown parameters are refused')
     if q.get('morph','1') not in ('0','1'):fail('Invalid morph')
+    if q.get('cipher','chacha') not in ('chacha','aes'):fail('Invalid cipher')
     for k in ('rate','etar'):
         v=q.get(k,'0')
         if not re.fullmatch(r'[0-9]{1,10}',v) or int(v)>2147483647:fail('Rate must be an integer in 0..2147483647')
@@ -566,8 +572,10 @@ def validate(raw):
             socks(rawq['in'])
     return role,key,ep,h,entries,q,rawq
 if op=='build':
-    role,key,ep,morph,out,ingress,pin,sni,crt,pk=sys.argv[2:]
+    role,key,ep,morph,out,ingress,pin,sni,crt,pk,*rest=sys.argv[2:]
+    cipher=rest[0] if rest else ''
     pairs=[('morph',morph)]
+    if cipher and cipher!='chacha':pairs.append(('cipher',cipher))
     if role=='portal':
         # out uses raw SOCKS delimiter syntax, handled separately below.
         pairs += [('tls','2'),('crt',crt),('key',pk)] if crt else [('tls','1')]
@@ -585,6 +593,7 @@ else:
         if core is None:fail('Explicit core version required for compatibility validation')
         tls_egress=(role=='egress' and entries[0][0]=='tcp') or (role=='portal' and q.get('out')=='egress' and not any(e[0]=='udp' for e in entries))
         if tls_egress and core<semver_key('v3.3.0'):fail('TLS Egress requires core v3.3.0 or newer on both peers')
+        if q.get('cipher') and core<semver_key('v3.4.0'):fail('Cipher option requires core v3.4.0 or newer on both peers')
         print(msg('V3 configuration OK'))
     elif op=='validate':print(msg('V3 configuration OK'))
     elif op=='get':
@@ -610,7 +619,8 @@ else:
         if not tcp:fail('Fingerprint inspection requires a TCP listener or persistent PEM')
         local=h
         if h in ('*','0.0.0.0','[::]'):local='[::1]' if tcp[1]==6 or h=='[::]' else '127.0.0.1'
-        print(f'nowhere://{key}@{local}:{tcp[2]}?morph='+q.get('morph','1'))
+        cipher=('&cipher='+q['cipher']) if q.get('cipher') and q['cipher']!='chacha' else ''
+        print(f'nowhere://{key}@{local}:{tcp[2]}?morph='+q.get('morph','1')+cipher)
     elif op=='probe-link':
         if role!='portal':fail('Links require Portal')
         public,pin=sys.argv[3:]
@@ -618,14 +628,16 @@ else:
         host(public)
         if not re.fullmatch(r'[0-9a-f]{64}',pin):fail('Verified local certificate pin required')
         typ,_,p=next((x for x in entries if x[0]=='tcp'),entries[0])
-        print(f'vector://{key}@{public}/{typ}:{p}?morph='+q.get('morph','1')+'&pin='+pin+'&in=127.0.0.1:1083')
+        cipher=('&cipher='+q['cipher']) if q.get('cipher') and q['cipher']!='chacha' else ''
+        print(f'vector://{key}@{public}/{typ}:{p}?morph='+q.get('morph','1')+cipher+'&pin='+pin+'&in=127.0.0.1:1083')
     elif op=='shares':
         if role!='portal':fail('Links require Portal')
         public,name=sys.argv[3:]
         if ':' in public and not public.startswith('['):public='['+public+']'
         host(public)
         for typ,_,p in entries:
-            print(f'nowhere://{key}@{public}:{p}?net={typ}&morph='+q.get('morph','1')+'#'+U.quote(name,safe=''))
+            cipher=('&cipher='+q['cipher']) if q.get('cipher') and q['cipher']!='chacha' else ''
+            print(f'nowhere://{key}@{public}:{p}?net={typ}&morph='+q.get('morph','1')+cipher+'#'+U.quote(name,safe=''))
     elif op=='links':
         if role!='portal':fail('Links require Portal')
         public,pin=sys.argv[3:5]
@@ -637,6 +649,7 @@ else:
         for typ,fam,p in entries:
             # Let public DNS choose a family unless it is an explicit IP.
             params={'morph':q.get('morph','1')}
+            if q.get('cipher') and q['cipher']!='chacha':params['cipher']=q['cipher']
             if pin:params['pin']=pin
             query=U.urlencode(params)
             print(f'Vector {typ}: vector://{key}@{public}/{typ}:{p}?{query}&in=127.0.0.1:1083')
@@ -855,7 +868,7 @@ prepare_configuration() {
         stage_pem "$tmp/cert.pem" "$tmp/key.pem"
       fi
     fi
-    u="$(v3_url build "$ROLE" "$KEY" "$ENDPOINT" "$MORPH" "$OUT" "$INGRESS" "$PIN" "$SNI" "$CERT" "$TLS_KEY")"
+    u="$(v3_url build "$ROLE" "$KEY" "$ENDPOINT" "$MORPH" "$OUT" "$INGRESS" "$PIN" "$SNI" "$CERT" "$TLS_KEY" "$CIPHER")"
     u="$(v3_url set-dial "$u" "$DIAL" "$DIAL4" "$DIAL6")"
     u="$(v3_url set-advanced "$u" "$RATE" "$ETAR")"
   fi
@@ -1312,7 +1325,7 @@ preview_action() {
       info "$(tr_msg 'Apply will generate a persistent certificate; preview creates no files' '应用时将生成持久证书；预览不会创建文件')"
       cert="$TLS_DIR/pem.NEW/cert.pem"; key="$TLS_DIR/pem.NEW/key.pem"
     fi
-    candidate="$(v3_url build "$ROLE" "$KEY" "$ENDPOINT" "$MORPH" "$OUT" "$INGRESS" "$PIN" "$SNI" "$cert" "$key")"
+    candidate="$(v3_url build "$ROLE" "$KEY" "$ENDPOINT" "$MORPH" "$OUT" "$INGRESS" "$PIN" "$SNI" "$cert" "$key" "$CIPHER")"
     candidate="$(v3_url set-dial "$candidate" "$DIAL" "$DIAL4" "$DIAL6")"
     candidate="$(v3_url set-advanced "$candidate" "$RATE" "$ETAR")"
   fi
@@ -1334,7 +1347,7 @@ runtime=dict(zip(("egress_tls_pool_max","portal_tls_idle_max","handshake_timeout
 def fields(raw):
  if not raw:return {}
  u=U.urlsplit(raw);q=dict(U.parse_qsl(u.query));d={'role':u.scheme,'endpoint':u.netloc.rsplit('@',1)[-1]+u.path}
- for k in ('morph','tls','dial','dial4','dial6','rate','etar','crt','key','sni'):
+ for k in ('morph','cipher','tls','dial','dial4','dial6','rate','etar','crt','key','sni'):
   if k in q:d['private_key_path' if k=='key' else k]=q[k]
  for k in ('out','in'):
   if k in q:d[k]=q[k].rsplit('@',1)[-1] if '@' in q[k] else q[k]
@@ -1347,7 +1360,7 @@ print('shared_key: '+('changed (hidden)' if a.username!=b.username else 'unchang
 qa=dict(U.parse_qsl(a.query));qb=dict(U.parse_qsl(b.query))
 for k in ('pin','out','in'):
  if qa.get(k)!=qb.get(k):print(k+': changed (sensitive fields hidden)')
-print(json.dumps({'public_host':public,'memory_profile':memory,'morph_prelude':prelude,'morph_udp_prelude':udp_prelude or 'default',**runtime},ensure_ascii=False))
+print(json.dumps({'public_host':public,'memory_profile':memory,'morph_prelude':prelude,'morph_udp_prelude':udp_prelude or 'default',**runtime,'cipher':after.get('cipher') or 'chacha'},ensure_ascii=False))
 PY
   info "$(tr_msg 'Preview only. Applying configure will restart the service; supplied PEM files are staged into managed storage.' '仅预览。实际 configure 会重启服务；自备 PEM 文件会复制到托管目录。')"
 }
@@ -1731,6 +1744,7 @@ load_config_fields() {
   u="$(read_url)"
   ROLE="$(v3_url get "$u" role)"; KEY="$(v3_url get "$u" shared_key)"
   ENDPOINT="$(v3_url get "$u" endpoint)"; MORPH="$(v3_url get "$u" morph)"; MORPH="${MORPH:-1}"
+  CIPHER="$(v3_url get "$u" cipher)"
   OUT="$(v3_url get "$u" out)"; OUT="${OUT:-direct}"
   INGRESS="$(v3_url get "$u" in)"; INGRESS="${INGRESS:-127.0.0.1:1083}"
   PIN="$(v3_url get "$u" pin)"; SNI="$(v3_url get "$u" sni)"
@@ -1996,6 +2010,7 @@ Nowhere V3 管理器 ${SCRIPT_VERSION}（通道 ${SCRIPT_CHANNEL}；Linux + syst
  --pin 64位小写hex --sni DNS --cert PEM --tls-key PEM
  --dial IP|auto --dial4 IP|auto --dial6 IP|auto（前者与后两者互斥）
  --memory-profile memory|balanced|throughput --morph-prelude fade|full8|low7
+ --cipher chacha|aes（默认 chacha；AES 需内核 >=3.4.0，两端一致）
  --morph-udp-prelude default|fade|full8|low7 (>=3.3.0)
  --egress-tls-pool-max / --portal-tls-idle-max default|1..1023 (>=3.3.0)
  --handshake-timeout / --flow-setup-timeout default|Nms|Ns (1ms..24h)
@@ -2041,6 +2056,7 @@ Usage: sudo bash nowhere-v3.sh [ACTION] [options] (omit sudo when already root);
  --pin 64-lowercase-hex --sni DNS --cert PEM --tls-key PEM
  --dial IP|auto --dial4 IP|auto --dial6 IP|auto (dial excludes dial4/dial6)
  --memory-profile memory|balanced|throughput --morph-prelude fade|full8|low7
+ --cipher chacha|aes (default chacha; AES requires core >=3.4.0 on both peers)
  --morph-udp-prelude default|fade|full8|low7 (>=3.3.0)
  --egress-tls-pool-max / --portal-tls-idle-max default|1..1023 (>=3.3.0)
  --handshake-timeout / --flow-setup-timeout default|Nms|Ns (1ms..24h)
@@ -2171,6 +2187,7 @@ main() {
       --portal-tls-idle-max) PORTAL_TLS_IDLE_MAX="${2:?}"; [[ "$PORTAL_TLS_IDLE_MAX" != default ]] || PORTAL_TLS_IDLE_MAX=''; shift 2 ;;
       --handshake-timeout) HANDSHAKE_TIMEOUT="${2:?}"; [[ "$HANDSHAKE_TIMEOUT" != default ]] || HANDSHAKE_TIMEOUT=''; shift 2 ;;
       --flow-setup-timeout) FLOW_SETUP_TIMEOUT="${2:?}"; [[ "$FLOW_SETUP_TIMEOUT" != default ]] || FLOW_SETUP_TIMEOUT=''; shift 2 ;;
+      --cipher) CIPHER="${2:?}"; shift 2 ;;
       --morph-udp-prelude) MORPH_UDP_PRELUDE="${2:?}"; [[ "$MORPH_UDP_PRELUDE" != default ]] || MORPH_UDP_PRELUDE=''; shift 2 ;;
       --libc) LIBC="${2:?}"; shift 2 ;;
       --keep-releases) KEEP_RELEASES="${2:?}"; shift 2 ;;
@@ -2200,6 +2217,7 @@ main() {
   validate_version_arg "$VERSION"; validate_keep_releases "$KEEP_RELEASES"
   validate_memory_profile "$MEMORY_PROFILE"; validate_morph_prelude "$MORPH_PRELUDE"
   [[ -z "$MORPH_UDP_PRELUDE" || "$MORPH_UDP_PRELUDE" == fade || "$MORPH_UDP_PRELUDE" == full8 || "$MORPH_UDP_PRELUDE" == low7 ]] || die "$(tr_msg 'morph-udp-prelude must be default|fade|full8|low7' 'morph-udp-prelude 必须为 default|fade|full8|low7')"
+  [[ -z "$CIPHER" || "$CIPHER" == chacha || "$CIPHER" == aes ]] || die "$(tr_msg 'cipher must be chacha|aes' 'cipher 必须为 chacha|aes')"
   [[ "$ROLE" == portal || "$ROLE" == vector || "$ROLE" == egress ]] || die "$(tr_msg 'Invalid role' '无效角色')"
   [[ "$PUBLIC_HOST$NODE_NAME" != *$'\n'* && "$PUBLIC_HOST$NODE_NAME" != *$'\r'* ]] || die "$(tr_msg 'Host/name contains a newline' '地址或名称包含换行')"
   if [[ "$DRY_RUN" == 1 ]]; then

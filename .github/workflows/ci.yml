@@ -83,12 +83,12 @@ jobs:
       - name: Download and verify pinned official core
         run: |
           set -euo pipefail
-          mkdir -p upstream/v3.3.0
+          mkdir -p upstream/v3.4.0
           curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 \
-            https://github.com/NodePassProject/Nowhere/releases/download/v3.3.0/nowhere-x86_64-unknown-linux-gnu.tar.gz \
-            -o upstream/v3.3.0/core.tar.gz
-          echo '97e17ffa5f710df0f27e81739cf9acb129e1e5656096a654973b39d9be4d59ab  upstream/v3.3.0/core.tar.gz' | sha256sum --check --strict
-          tar -xzf upstream/v3.3.0/core.tar.gz -C upstream/v3.3.0
-          test -x upstream/v3.3.0/nowhere
+            https://github.com/NodePassProject/Nowhere/releases/download/v3.4.0/nowhere-x86_64-unknown-linux-gnu.tar.gz \
+            -o upstream/v3.4.0/core.tar.gz
+          echo 'e2fe08c135198415e73495b6835e45e3a512f4cdf347a2ffe6871367929c2e34  upstream/v3.4.0/core.tar.gz' | sha256sum --check --strict
+          tar -xzf upstream/v3.4.0/core.tar.gz -C upstream/v3.4.0
+          test -x upstream/v3.4.0/nowhere
       - name: Real SOCKS5 TCP and UDP payload round trips
         run: python3 tests/smoke_native.py
