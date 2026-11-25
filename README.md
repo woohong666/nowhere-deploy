@@ -708,7 +708,7 @@ To install a Portal, **type `1`** (Vector is `2`, Egress is `3`) and follow the 
 | Shared key | Enter | Generates a 32-hex key; paste your own to override |
 | Listener preset | Enter (1) | 1=both (TCP+UDP on one port); 4=split asks for a UDP port (default 2084) |
 | Primary port | Enter | Default 2083 |
-| TLS mode | Enter (1) | 1=managed: generates a **persistent** self-signed PEM (pin stays stable across restarts); 2=supplied: bring your own certificate (two paths follow) |
+| TLS mode | Enter (1) | 1=managed: generates a **persistent** self-signed PEM (a `CA:FALSE` leaf with serverAuth and a SAN from `--public-host`; pin stays stable across restarts); 2=supplied: bring your own certificate (two paths follow) |
 | Output | Enter (1) | 1=direct 2=socks (upstream SOCKS, hidden input) 3=egress (remote exit) |
 | Public host | your domain/IP | Used in client links (e.g. relay.example.com) |
 | Morph | Enter (1) | Must match the client |

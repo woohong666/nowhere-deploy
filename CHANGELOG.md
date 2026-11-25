@@ -8,6 +8,16 @@ and its own `SCRIPT_VERSION` is stated in each heading.
 
 ## [Unreleased]
 
+### Nowhere V3 manager (`nowhere-v3.sh`) — v1.6.2
+
+#### 🐛 Fixed
+- **Managed self-signed PEM is now a proper leaf certificate.** `openssl req -x509` (OpenSSL 3.x) defaults to `basicConstraints=critical,CA:TRUE`, which strict clients such as Rustls reject as `CaUsedAsEndEntity` even when the pin matches. New certificates now get `CA:FALSE`, `keyUsage=digitalSignature`, `extendedKeyUsage=serverAuth`, and a SAN derived from `--public-host` (DNS name, IPv4 or IPv6; omitted when the host is empty/unknown).
+- Certificates are generated through a temporary OpenSSL config instead of `-addext`, so the code also works on OpenSSL 1.x.
+- **Existing PEMs are unaffected:** `configure` reuses the staged PEM and upgrades do not touch it, so no pin changes.
+
+#### ✅ Tests / Docs
+- `test_features.py` adds a regression that checks `CA:FALSE`, serverAuth and the DNS/IP SAN (40 tests).
+
 ### Nowhere V3 manager (`nowhere-v3.sh`) — v1.6.1
 
 #### 🔄 Changed

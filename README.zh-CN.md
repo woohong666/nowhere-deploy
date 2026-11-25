@@ -708,7 +708,7 @@ sudo bash nowhere-v3.sh      # 不带参数 = 打开完整菜单（23 项）
 | 共享密钥 | 回车 | 自动生成 32 位 hex；也可粘贴自己的 |
 | 监听预设 | 回车（1） | 1=both（TCP+UDP 共用端口）；选 4=split 会多问一个 UDP 端口（默认 2084） |
 | 主端口 | 回车 | 默认 2083 |
-| TLS 模式 | 回车（1） | 1=managed：自动生成**持久**自签 PEM（pin 不随重启变）；2=supplied：用你自己的证书（接着填证书与私钥两个路径） |
+| TLS 模式 | 回车（1） | 1=managed：自动生成**持久**自签 PEM（`CA:FALSE` 叶子证书，含 serverAuth 与按 `--public-host` 生成的 SAN；pin 不随重启变）；2=supplied：用你自己的证书（接着填证书与私钥两个路径） |
 | 出口 | 回车（1） | 1=direct（直连）2=socks（上游 SOCKS，输入隐藏）3=egress（远程出口） |
 | 公网地址 | 填域名/IP | 生成客户端链接用（如 relay.example.com） |
 | Morph | 回车（1） | 必须与客户端一致 |

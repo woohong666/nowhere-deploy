@@ -414,6 +414,16 @@ V3 core 版本  : （grep '^tag:' /opt/nowhere-v3/current/RELEASE-INFO）
 
 CI runs `python3 tests/smoke_native.py` with a SHA-256-verified official v3.4.0 core. Locally pass `--binary /path/to/verified/nowhere`. All traffic uses loopback echo servers. Expect 20 scenarios and 120 TCP/UDP sessions covering both Vector carriers, direct/TLS Egress/QUIC Egress routes, all three Prelude policies, and TCP/UDP `cipher=aes`. Assertions check payload integrity, TCP half-close and UDP payloads up to 4096 bytes. This does not certify load limits, multi-Egress scheduling, systemd deployment, ACME or third-party client compatibility.
 
+### Self-signed PEM leaf (v1.6.2)
+
+On a disposable host installed without `--cert`, inspect the managed PEM:
+
+```bash
+sudo openssl x509 -in /etc/nowhere-v3/tls/pem.*/cert.pem -noout -ext basicConstraints,keyUsage,extendedKeyUsage,subjectAltName
+```
+
+Expect `CA:FALSE`, `Digital Signature`, `TLS Web Server Authentication`, and a SAN matching `--public-host` (DNS, IPv4 or IPv6; absent when no public host was set). A Vector client using `pin=<sha256>` must still connect. Re-running `configure` must reuse the same PEM (fingerprint unchanged), and `upgrade` must not alter it.
+
 ### Runtime overrides (v1.6.0)
 
 Run `python3 tests/test_runtime.py .`. On a disposable VPS, preview and configure the four runtime options, confirm the corresponding `NOW_*` values with `systemctl show nowhere-v3 -p Environment`, then restart/upgrade and verify persistence. Clear each with `default` and confirm it is absent from the unit. Check backup/restore, invalid values, and pool-override rejection before downgrade below v3.3.0. Native CI uses Egress pool 2, Portal idle pool 4, handshake 3s and Flow setup 8s; it validates traffic with those overrides, not maximum capacity.

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Nowhere V3 isolated manager v1.6.1
+# Nowhere V3 isolated manager v1.6.2
+# v1.6.2: managed self-signed PEM is now a CA:FALSE leaf with serverAuth and a
+#   SAN (OpenSSL 3.x wrote CA:TRUE, rejected by strict clients as CA-as-leaf).
 # v1.6.1: stable core v3.4.0; Morph cipher selection (chacha|aes) in URLs,
 #   links and version gates. Grade/morph=2 remains unpublished and is not adopted.
 # v1.6.0: validated persistent TLS pool limits and operation timeouts.
@@ -32,7 +34,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 set -Eeuo pipefail
 umask 077
-readonly SCRIPT_VERSION="1.6.1"
+readonly SCRIPT_VERSION="1.6.2"
 readonly SCRIPT_CHANNEL="v3"
 readonly DEFAULT_CORE_VERSION="v3.4.0"
 readonly UPSTREAM_REPO="NodePassProject/Nowhere"
@@ -814,6 +816,29 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Managed self-signed PEM: emit a proper leaf (CA:FALSE, serverAuth, SAN).
+# OpenSSL 3.x `req -x509` otherwise defaults to CA:TRUE, which strict clients
+# (Rustls) reject as "CA used as end entity" even when the pin matches.
+write_self_signed_pem() {
+  local dir="$1" san='' cfg
+  [[ -d "$dir" ]] || die "$(tr_msg "Certificate staging directory missing" "证书暂存目录不存在")"
+  if [[ "$PUBLIC_HOST" =~ ^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$ ]]; then
+    san="IP:$PUBLIC_HOST"
+  elif [[ "$PUBLIC_HOST" == *:* && "$PUBLIC_HOST" =~ ^[0-9A-Fa-f:]+$ ]]; then
+    san="IP:$PUBLIC_HOST"
+  elif [[ "$PUBLIC_HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+    san="DNS:$PUBLIC_HOST"
+  fi
+  cfg="$dir/openssl.cnf"
+  {
+    printf '%s\n' '[req]' 'distinguished_name=dn' 'prompt=no' 'x509_extensions=v3_leaf' '[dn]' 'CN=nowhere-v3' '[v3_leaf]'
+    printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=serverAuth'
+    [[ -z "$san" ]] || printf 'subjectAltName=%s\n' "$san"
+  } >"$cfg"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+    -config "$cfg" -keyout "$dir/key.pem" -out "$dir/cert.pem" >/dev/null 2>&1 \
+    || die "$(tr_msg "Failed to generate self-signed certificate" "生成自签证书失败")"
+}
 stage_pem() {
   local cert="$1" key="$2" cp kp d
   [[ -f "$cert" && -f "$key" ]] || die "$(tr_msg "Certificate or private key does not exist" "证书或私钥不存在")"
@@ -864,7 +889,7 @@ prepare_configuration() {
         # Persistent self-signed PEM: pin remains stable across restarts/upgrades.
         local tmp
         tmp="$(mktemp -d)"; CLEANUP_PATHS+=("$tmp")
-        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=nowhere-v3 -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
+        write_self_signed_pem "$tmp"
         stage_pem "$tmp/cert.pem" "$tmp/key.pem"
       fi
     fi

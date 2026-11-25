@@ -148,5 +148,15 @@ if certificate_needs_pin "$SB/leaf.pem" example.test; then exit 98; else [[ "$?"
  def test_certificate_status_warns_legacy_timer(self):
   body=self.prepare_renew();(self.d/'unit-cert-renew.service').write_text('ExecStart=/acme.sh --cron\n')
   r=self.runsh(3,body+'cert_status_action');self.assertEqual(r.returncode,0,r.stderr);self.assertIn('cert-timer',r.stderr);self.assertIn('DaysRemaining',r.stdout)
+ def test_self_signed_pem_is_leaf_with_san(self):
+  # OpenSSL 3.x `req -x509` defaults to CA:TRUE, which Rustls rejects as
+  # "CA used as end entity"; the managed PEM must be a proper leaf.
+  for host,expect in [('example.test','DNS:example.test'),('203.0.113.7','IP Address:203.0.113.7')]:
+   r=self.runsh(3,f'PUBLIC_HOST={host}; d=$(mktemp -d); write_self_signed_pem "$d"; echo "$d"')
+   self.assertEqual(r.returncode,0,r.stderr)
+   d=r.stdout.strip().splitlines()[-1]
+   text=subprocess.check_output(['openssl','x509','-in',d+'/cert.pem','-noout','-text'],text=True)
+   self.assertIn('CA:FALSE',text);self.assertNotIn('CA:TRUE',text)
+   self.assertIn('TLS Web Server Authentication',text);self.assertIn(expect,text)
 if __name__=='__main__':
  result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Features));sys.exit(not result.wasSuccessful())
