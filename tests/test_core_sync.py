@@ -7,7 +7,7 @@ class CoreSync(unittest.TestCase):
  tearDown=m.Fixes.tearDown
  runsh=m.Fixes.runsh
  def test_stable_default_and_preserved_policy(self):
-  r=self.runsh(3,'[[ "$DEFAULT_CORE_VERSION" == v3.4.0 && "$MORPH_PRELUDE" == full8 ]]');self.assertEqual(r.returncode,0)
+  r=self.runsh(3,'[[ "$DEFAULT_CORE_VERSION" == v3.5.0 && "$MORPH_PRELUDE" == full8 ]]');self.assertEqual(r.returncode,0)
  def test_prelude_modes(self):
   r=self.runsh(3,'validate_morph_prelude fade; validate_morph_prelude full8; validate_morph_prelude low7');self.assertEqual(r.returncode,0)
   r=self.runsh(3,'validate_morph_prelude INVALID');self.assertNotEqual(r.returncode,0)

@@ -8,6 +8,19 @@ and its own `SCRIPT_VERSION` is stated in each heading.
 
 ## [Unreleased]
 
+### Nowhere V3 manager (`nowhere-v3.sh`) — v1.7.0
+
+#### 🔄 Changed
+- **Stable core default moved to v3.5.0** (2026-11-26). Default `grade=full` keeps interoperability with 3.4.0 peers; existing URLs, keys and certificates remain valid.
+- **Morph grade selection**: `--grade full|core` and the URL parameter `grade=core`. `core` (Core Morph) masks only TLS record headers and selected TLS/QUIC bytes, requires core >= 3.5.0 on **both** peers and is refused on older cores before any change. `full` remains the default and is omitted from generated URLs.
+- `build`, `configure`, `preview`, `links`, `shares`, `probe` and `fingerprint` links carry `grade=core` when configured; the preview diff and `cipher` handling are unchanged otherwise.
+- Grade and cipher are independent settings (upstream 3.5.0); `morph=0` still disables masking entirely.
+
+#### ✅ Tests / Docs
+- `test_330.py` now has 26 offline checks, adding the grade gate, build and link/share propagation plus URL loading.
+- Native smoke runs 22 scenarios / 132 sessions with the pinned v3.5.0 binary, adding TCP and UDP `grade=core` cases.
+- `test_core_sync.py` tracks the v3.5.0 default; README (EN/zh-CN) and acceptance checklist document `--grade`.
+
 ### Nowhere V3 manager (`nowhere-v3.sh`) — v1.6.2
 
 #### 🐛 Fixed

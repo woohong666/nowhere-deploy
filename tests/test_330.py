@@ -117,4 +117,21 @@ class Core330(unittest.TestCase):
  def test_cipher_loaded_from_url(self):
   (self.d/'etc/url.conf').write_text(f'portal://{self.key}@*/tcp:2083?cipher=aes')
   r=self.runsh(3,'load_config_fields; [[ "$CIPHER" == aes ]]');self.assertEqual(r.returncode,0,r.stderr)
+ def test_grade_gate_and_build(self):
+  url=f'portal://{self.key}@*:2083?grade=core'
+  r=self.runsh(3,f'v3_url validate-core "{url}" v3.4.0');self.assertNotEqual(r.returncode,0)
+  r=self.runsh(3,f'v3_url validate-core "{url}" v3.5.0');self.assertEqual(r.returncode,0,r.stderr)
+  r=self.runsh(3,f'v3_url build portal {self.key} "*:2083" 1 direct "" "" "" "" "" chacha core')
+  self.assertEqual(r.returncode,0,r.stderr);self.assertIn('grade=core',r.stdout)
+  r=self.runsh(3,f'v3_url build portal {self.key} "*:2083" 1 direct "" "" "" "" "" chacha full')
+  self.assertEqual(r.returncode,0,r.stderr);self.assertNotIn('grade=',r.stdout)
+ def test_grade_in_links_and_shares(self):
+  r=self.runsh(3,f'v3_url links "portal://{self.key}@*:2083?grade=core" example.test "" v3.5.0')
+  self.assertEqual(r.returncode,0,r.stderr);self.assertIn('grade=core',r.stdout)
+  r=self.runsh(3,f'v3_url shares "portal://{self.key}@*:2083?grade=core" example.test node')
+  self.assertEqual(r.returncode,0,r.stderr);self.assertIn('grade=core',r.stdout)
+ def test_grade_loaded_from_url_and_invalid_rejected(self):
+  (self.d/'etc/url.conf').write_text(f'portal://{self.key}@*/tcp:2083?grade=core')
+  r=self.runsh(3,'load_config_fields; [[ "$GRADE" == core ]]');self.assertEqual(r.returncode,0,r.stderr)
+  r=self.runsh(3,f'v3_url validate "portal://{self.key}@*:2083?grade=bogus"');self.assertNotEqual(r.returncode,0)
 if __name__=='__main__':unittest.main(verbosity=2)
