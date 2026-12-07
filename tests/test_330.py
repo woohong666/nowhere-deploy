@@ -124,7 +124,9 @@ class Core330(unittest.TestCase):
   r=self.runsh(3,f'v3_url build portal {self.key} "*:2083" 1 direct "" "" "" "" "" chacha core')
   self.assertEqual(r.returncode,0,r.stderr);self.assertIn('grade=core',r.stdout)
   r=self.runsh(3,f'v3_url build portal {self.key} "*:2083" 1 direct "" "" "" "" "" chacha full')
-  self.assertEqual(r.returncode,0,r.stderr);self.assertNotIn('grade=',r.stdout)
+  self.assertEqual(r.returncode,0,r.stderr);self.assertIn('grade=full',r.stdout);self.assertIn('cipher=chacha',r.stdout)
+  r=self.runsh(3,f'v3_url build portal {self.key} "*:2083" 1 direct "" "" "" "" "" "" ""')
+  self.assertEqual(r.returncode,0,r.stderr);self.assertNotIn('grade=',r.stdout);self.assertNotIn('cipher=',r.stdout)
  def test_grade_in_links_and_shares(self):
   r=self.runsh(3,f'v3_url links "portal://{self.key}@*:2083?grade=core" example.test "" v3.5.0')
   self.assertEqual(r.returncode,0,r.stderr);self.assertIn('grade=core',r.stdout)

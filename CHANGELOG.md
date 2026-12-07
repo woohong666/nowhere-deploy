@@ -8,6 +8,24 @@ and its own `SCRIPT_VERSION` is stated in each heading.
 
 ## [Unreleased]
 
+### Nowhere V3 manager (`nowhere-v3.sh`) — v1.8.0
+
+#### 🔄 Changed
+- **Stable core default moved to v3.6.1** (2026-12-06), bringing the v3.6.0 UDP Socket Extension (multi-destination UDP per flow) and v3.6.1 Direct UDP endpoint caching.
+- **v3.6.0+ Morph default flip (`grade=core`, `cipher=aes`)**: fixed `build`, `mask_params`, `links`, `shares`, `probe-link`, and `fingerprint-link` so explicit `grade=full` and `cipher=chacha` are no longer stripped; added an upgrade warning when moving to `>= v3.6.0` with implicit defaults.
+- **Compact share links (`--compact-links`)**: omits v3.6.0+ default query parameters (`net=tcp`, `morph=1`, `grade=core`, `cipher=aes`) and drops `?` when no non-default parameters remain, producing cleaner QR codes.
+- **Legacy client compatibility preset (`--compat-legacy-morph`)**: one-flag preset (`morph=1&grade=full&cipher=chacha`) plus a 3-mode Morph preset (`default` / `legacy` / `custom`) in the interactive wizard for smooth transition with `<= v3.5` peers.
+- **Additional runtime buffer & timeout tuning**: added validated, persistent `--quic-udp-queue-bytes` (`NOW_QUIC_UDP_QUEUE_BYTES`), `--udp-idle-timeout` (`NOW_UDP_IDLE_TIMEOUT`), and `--tcp-data-buf-size` (`NOW_TCP_DATA_BUF_SIZE`) systemd overrides.
+
+#### 🛡️ Fixed / Hardening
+- **ELF architecture preflight (`verify_elf_binary`)**: verifies 64-bit little-endian ELF magic and `e_machine` (`x86_64` / `aarch64`) before installing extracted binaries.
+- **GitHub token argv hygiene (`curl_github`)**: supports `GITHUB_TOKEN` / `GH_TOKEN` via a `0600` temporary `curl -K` config file (deleted immediately after the request) instead of passing tokens in process arguments.
+- **Service account validation (`ensure_user`)**: refuses UID 0 (`root`) and warns if an existing service account uses an interactive login shell.
+
+#### ✅ Tests / Verification
+- Added `tests/test_361.py` (9 tests) covering v3.6.1 defaults, explicit `full`/`chacha` preservation, compact share links, runtime buffer/timeout tuning, `--compat-legacy-morph`, ELF preflight, token argv hiding, and root UID refusal; updated `test_330.py` (26/26) and `test_core_sync.py` (12/12); `test_runtime.py` (13/13) and `bash -n` pass.
+- Verified live on Debian 13 (`x86_64`) with systemd (`v3.0.0` -> `v3.6.1`, `nh status`, `nh doctor`, `nh fingerprint`, `nh links --compact-links`, and end-to-end client connection).
+
 ### Nowhere V3 manager (`nowhere-v3.sh`) — v1.7.0
 
 #### 🔄 Changed

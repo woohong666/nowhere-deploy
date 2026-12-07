@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Nowhere V3 isolated manager v1.7.0
+# Nowhere V3 isolated manager v1.8.0
+# v1.8.0: stable core v3.6.1 (UDP Socket Extension + Direct UDP endpoint cache);
+#   fix v3.6.0+ Morph default flip (grade=core, cipher=aes) so explicit full/chacha
+#   are preserved in URLs, links, shares & fingerprint; add --compat-legacy-morph,
+#   --compact-links, and QUIC/UDP/TCP buffer tuning overrides; security fixes
+#   (ELF arch preflight, GITHUB_TOKEN/GH_TOKEN via 0600 curl config, non-root user check).
 # v1.7.0: stable core v3.5.0; Morph grade selection (full|core) in URLs, links
 #   and version gates. Core Morph needs both peers on v3.5.0 or newer.
 # v1.6.2: managed self-signed PEM is now a CA:FALSE leaf with serverAuth and a
@@ -36,9 +41,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 set -Eeuo pipefail
 umask 077
-readonly SCRIPT_VERSION="1.7.0"
+readonly SCRIPT_VERSION="1.8.0"
 readonly SCRIPT_CHANNEL="v3"
-readonly DEFAULT_CORE_VERSION="v3.5.0"
+readonly DEFAULT_CORE_VERSION="v3.6.1"
 readonly UPSTREAM_REPO="NodePassProject/Nowhere"
 readonly SERVICE_NAME="nowhere-v3" RUN_USER="nowhere-v3" RUN_GROUP="nowhere-v3"
 readonly INSTALL_ROOT="/opt/nowhere-v3"
@@ -59,7 +64,7 @@ readonly BUILD_LOCK_DIR="/run/nowhere-v3-build.lock.d"
 LANG_CODE="${NOWHERE_V3_LANG:-zh}"
 C_RED='' C_GREEN='' C_YELLOW='' C_BLUE='' C_NC=''
 BUILD_LOCK_HELD=0
-GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 VERSION="${NOWHERE_V3_VERSION:-$DEFAULT_CORE_VERSION}"
 ALLOW_PRERELEASE=0
 LIBC=auto
@@ -72,6 +77,10 @@ EGRESS_TLS_POOL_MAX=''
 PORTAL_TLS_IDLE_MAX=''
 HANDSHAKE_TIMEOUT=''
 FLOW_SETUP_TIMEOUT=''
+QUIC_UDP_QUEUE_BYTES=''
+UDP_IDLE_TIMEOUT=''
+TCP_DATA_BUF_SIZE=''
+COMPACT_LINKS=0
 CIPHER=''
 GRADE=''
 PUBLIC_HOST=''
@@ -193,10 +202,17 @@ validate_memory_profile() { is_valid_memory_profile "$1" || die "$(tr_msg "memor
 validate_morph_prelude() { is_valid_morph_prelude "$1" || die "$(tr_msg "morph-prelude must be fade|full8|low7" "morph-prelude 必须为 fade|full8|low7")"; }
 
 curl_github() {
-  local url="$1" out="$2"; shift 2
+  local url="$1" out="$2" cfg=''; shift 2
   local -a args=(--fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --connect-timeout 10 -H 'Accept: application/vnd.github+json')
-  [[ -n "$GITHUB_TOKEN" ]] && args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-  curl "${args[@]}" "$@" "$url" -o "$out"
+  if [[ -n "$GITHUB_TOKEN" ]]; then
+    cfg="$(mktemp)"; chmod 600 "$cfg"; CLEANUP_PATHS+=("$cfg")
+    printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" >"$cfg"
+    args+=(-K "$cfg")
+  fi
+  local rc=0
+  curl "${args[@]}" "$@" "$url" -o "$out" || rc=$?
+  [[ -z "$cfg" ]] || rm -f -- "$cfg"
+  return "$rc"
 }
 
 resolve_version() {
@@ -293,6 +309,21 @@ with tarfile.open(sys.argv[1],'r:gz') as t:
 PY
 }
 
+verify_elf_binary() {
+  local bin="$1" target="$2"
+  python3 - "$bin" "$target" <<'PY'
+import struct,sys
+p,target=sys.argv[1],sys.argv[2].lower()
+with open(p,'rb') as f: hdr=f.read(20)
+if len(hdr)<20 or hdr[:4]!=b'\x7fELF': raise SystemExit('Extracted binary is not a valid ELF executable')
+ei_class,ei_data=hdr[4],hdr[5]
+if ei_class!=2 or ei_data!=1: raise SystemExit('Unsupported ELF class/endianness (expected 64-bit little-endian)')
+e_machine=struct.unpack('<H',hdr[18:20])[0]
+want=62 if 'x86_64' in target else 183 if 'aarch64' in target else None
+if want is not None and e_machine!=want: raise SystemExit(f'ELF architecture mismatch: got e_machine={e_machine}, expected {want} for {target}')
+PY
+}
+
 install_release() {
   install_runtime_deps; resolve_version
   local json fields name url digest expected actual tmp archive bin bsha target release_dir kind
@@ -324,6 +355,7 @@ PYMETA
   [[ "${actual,,}" == "${expected,,}" ]] || die "$(tr_msg "Release SHA-256 mismatch" "发布包 SHA-256 校验不匹配")"
   mkdir -p "$tmp/extracted"; safe_extract_tar "$archive" "$tmp/extracted"
   bin="$(find "$tmp/extracted" -type f -name nowhere -print -quit)"; [[ -n "$bin" ]] || die "$(tr_msg "No nowhere binary in release asset" "发布资产中没有 nowhere 二进制")"
+  verify_elf_binary "$bin" "$target" || die "$(tr_msg "Extracted binary failed ELF architecture preflight check" "解压出的二进制未通过 ELF 架构预检")"
   chmod 755 "$bin"; bsha="$(sha256sum "$bin" | awk '{print $1}')"
   release_dir="$RELEASES_DIR/${VERSION}-release-${bsha:0:12}"
   install -d -m 755 "$release_dir"; install -m 755 "$bin" "$release_dir/nowhere"
@@ -344,6 +376,14 @@ ensure_user() {
   if ! getent group "$RUN_GROUP" >/dev/null 2>&1; then groupadd --system "$RUN_GROUP"; fi
   if ! id "$RUN_USER" >/dev/null 2>&1; then
     useradd --system --gid "$RUN_GROUP" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$RUN_USER"
+  else
+    local uid shell
+    uid="$(id -u "$RUN_USER")"
+    [[ "$uid" != 0 ]] || die "$(tr_msg "Refusing to run service as UID 0 (${RUN_USER})" "拒绝以 UID 0（${RUN_USER}）运行服务")"
+    shell="$(getent passwd "$RUN_USER" 2>/dev/null | awk -F: '{print $7}')"
+    if [[ -n "$shell" && "$shell" != *nologin && "$shell" != */false ]]; then
+      warn "$(tr_msg "Existing service user ${RUN_USER} has interactive shell ${shell}; recommend /usr/sbin/nologin" "已存在的服务账户 ${RUN_USER} 使用了可登录 Shell（${shell}），建议改为 /usr/sbin/nologin")"
+    fi
   fi
   install -d -m 755 "$INSTALL_ROOT" "$RELEASES_DIR"
   install -d -m 750 -o root -g "$RUN_GROUP" "$CONFIG_DIR" "$TLS_DIR"
@@ -393,6 +433,9 @@ ${EGRESS_TLS_POOL_MAX:+Environment=NOW_EGRESS_TLS_POOL_MAX=${EGRESS_TLS_POOL_MAX
 ${PORTAL_TLS_IDLE_MAX:+Environment=NOW_PORTAL_TLS_IDLE_MAX=${PORTAL_TLS_IDLE_MAX}}
 ${HANDSHAKE_TIMEOUT:+Environment=NOW_HANDSHAKE_TIMEOUT=${HANDSHAKE_TIMEOUT}}
 ${FLOW_SETUP_TIMEOUT:+Environment=NOW_FLOW_SETUP_TIMEOUT=${FLOW_SETUP_TIMEOUT}}
+${QUIC_UDP_QUEUE_BYTES:+Environment=NOW_QUIC_UDP_QUEUE_BYTES=${QUIC_UDP_QUEUE_BYTES}}
+${UDP_IDLE_TIMEOUT:+Environment=NOW_UDP_IDLE_TIMEOUT=${UDP_IDLE_TIMEOUT}}
+${TCP_DATA_BUF_SIZE:+Environment=NOW_TCP_DATA_BUF_SIZE=${TCP_DATA_BUF_SIZE}}
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -525,8 +568,9 @@ def socks(raw):
     if '/' in addr:fail('SOCKS requires HOST:PORT')
 def mask_params(q):
     out=''
-    if q.get('cipher') and q['cipher']!='chacha':out+='&cipher='+q['cipher']
-    if q.get('grade') and q['grade']!='full':out+='&grade='+q['grade']
+    if q.get('morph','1')!='0':
+        if q.get('grade'):out+='&grade='+q['grade']
+        if q.get('cipher'):out+='&cipher='+q['cipher']
     return out
 def validate(raw):
     if any(ord(c)<33 or ord(c)==127 for c in raw):fail('Whitespace/control in URL')
@@ -587,8 +631,9 @@ if op=='build':
     cipher=rest[0] if rest else ''
     grade=rest[1] if len(rest)>1 else ''
     pairs=[('morph',morph)]
-    if grade and grade!='full':pairs.append(('grade',grade))
-    if cipher and cipher!='chacha':pairs.append(('cipher',cipher))
+    if morph!='0':
+        if grade:pairs.append(('grade',grade))
+        if cipher:pairs.append(('cipher',cipher))
     if role=='portal':
         # out uses raw SOCKS delimiter syntax, handled separately below.
         pairs += [('tls','2'),('crt',crt),('key',pk)] if crt else [('tls','1')]
@@ -607,7 +652,7 @@ else:
         tls_egress=(role=='egress' and entries[0][0]=='tcp') or (role=='portal' and q.get('out')=='egress' and not any(e[0]=='udp' for e in entries))
         if tls_egress and core<semver_key('v3.3.0'):fail('TLS Egress requires core v3.3.0 or newer on both peers')
         if q.get('cipher') and core<semver_key('v3.4.0'):fail('Cipher option requires core v3.4.0 or newer on both peers')
-        if q.get('grade') and q['grade']!='full' and core<semver_key('v3.5.0'):fail('Grade option requires core v3.5.0 or newer on both peers')
+        if q.get('grade') and core<semver_key('v3.5.0'):fail('Grade option requires core v3.5.0 or newer on both peers')
         print(msg('V3 configuration OK'))
     elif op=='validate':print(msg('V3 configuration OK'))
     elif op=='get':
@@ -644,11 +689,24 @@ else:
         print(f'vector://{key}@{public}/{typ}:{p}?morph='+q.get('morph','1')+mask_params(q)+'&pin='+pin+'&in=127.0.0.1:1083')
     elif op=='shares':
         if role!='portal':fail('Links require Portal')
-        public,name=sys.argv[3:]
+        public,name=sys.argv[3:5]
+        compact=(sys.argv[5]=='1') if len(sys.argv)>5 else False
         if ':' in public and not public.startswith('['):public='['+public+']'
         host(public)
         for typ,_,p in entries:
-            print(f'nowhere://{key}@{public}:{p}?net={typ}&morph='+q.get('morph','1')+mask_params(q)+'#'+U.quote(name,safe=''))
+            m_val=q.get('morph','1')
+            if compact:
+                sh_params=[]
+                if typ!='tcp':sh_params.append(('net',typ))
+                if m_val=='0':
+                    sh_params.append(('morph','0'))
+                else:
+                    if q.get('grade') and q['grade']!='core':sh_params.append(('grade',q['grade']))
+                    if q.get('cipher') and q['cipher']!='aes':sh_params.append(('cipher',q['cipher']))
+                qs=('?'+U.urlencode(sh_params)) if sh_params else ''
+                print(f'nowhere://{key}@{public}:{p}{qs}#'+U.quote(name,safe=''))
+            else:
+                print(f'nowhere://{key}@{public}:{p}?net={typ}&morph='+m_val+mask_params(q)+'#'+U.quote(name,safe=''))
     elif op=='links':
         if role!='portal':fail('Links require Portal')
         public,pin=sys.argv[3:5]
@@ -660,8 +718,9 @@ else:
         for typ,fam,p in entries:
             # Let public DNS choose a family unless it is an explicit IP.
             params={'morph':q.get('morph','1')}
-            if q.get('grade') and q['grade']!='full':params['grade']=q['grade']
-            if q.get('cipher') and q['cipher']!='chacha':params['cipher']=q['cipher']
+            if q.get('morph','1')!='0':
+                if q.get('grade'):params['grade']=q['grade']
+                if q.get('cipher'):params['cipher']=q['cipher']
             if pin:params['pin']=pin
             query=U.urlencode(params)
             print(f'Vector {typ}: vector://{key}@{public}/{typ}:{p}?{query}&in=127.0.0.1:1083')
@@ -680,13 +739,15 @@ import re,sys
 name,value=sys.argv[1:]
 if name in ('EGRESS_TLS_POOL_MAX','PORTAL_TLS_IDLE_MAX'):
     valid=bool(re.fullmatch(r'[1-9][0-9]{0,3}',value)) and int(value)<=1023
+elif name in ('QUIC_UDP_QUEUE_BYTES','TCP_DATA_BUF_SIZE'):
+    valid=bool(re.fullmatch(r'[1-9][0-9]{0,9}',value)) and int(value)<=2147483647
 else:
     match=re.fullmatch(r'([1-9][0-9]{0,7})(ms|s)',value)
     valid=bool(match) and int(match[1])*(1 if match[2]=='ms' else 1000)<=86400000
 sys.exit(0 if valid else 1)
 PYRUNTIME
   then
-    die "$(tr_msg "Invalid ${name}: pools require 1..1023; timeouts require integer ms/s in 1ms..24h (or default)" "${name} 无效：连接池需 1..1023；超时需整数 ms/s，范围 1ms..24h（或 default）")"
+    die "$(tr_msg "Invalid ${name}: pools require 1..1023; byte sizes require 1..2147483647; timeouts require integer ms/s in 1ms..24h (or default)" "${name} 无效：连接池需 1..1023；字节数需 1..2147483647；超时需整数 ms/s，范围 1ms..24h（或 default）")"
   fi
 }
 validate_runtime_settings() {
@@ -694,6 +755,9 @@ validate_runtime_settings() {
   validate_runtime_setting PORTAL_TLS_IDLE_MAX "$PORTAL_TLS_IDLE_MAX"
   validate_runtime_setting HANDSHAKE_TIMEOUT "$HANDSHAKE_TIMEOUT"
   validate_runtime_setting FLOW_SETUP_TIMEOUT "$FLOW_SETUP_TIMEOUT"
+  validate_runtime_setting QUIC_UDP_QUEUE_BYTES "$QUIC_UDP_QUEUE_BYTES"
+  validate_runtime_setting UDP_IDLE_TIMEOUT "$UDP_IDLE_TIMEOUT"
+  validate_runtime_setting TCP_DATA_BUF_SIZE "$TCP_DATA_BUF_SIZE"
 }
 
 validate_core_configuration() {
@@ -715,6 +779,11 @@ warn_core_upgrade() {
   if version_ge "$VERSION" v3.2.0 && [[ "$(v3_url get "$u" role)" == portal && "$(v3_url get "$u" morph)" != 0 ]]; then
     warn "$(tr_msg 'Morph TCP requires authenticated preludes: update native Vector to >=3.1.0 and verify third-party clients before upgrading Portal. TLS Egress needs both peers >=3.3.0.' 'Morph TCP 要求认证前导：升级 Portal 前，原生 Vector 需 >=3.1.0，第三方客户端需确认兼容；TLS Egress 两端均需 >=3.3.0。')"
   fi
+  if version_ge "$VERSION" v3.6.0 && [[ "$(v3_url get "$u" morph)" != 0 ]]; then
+    if [[ -z "$(v3_url get "$u" grade)" || -z "$(v3_url get "$u" cipher)" ]]; then
+      warn "$(tr_msg 'Core >=3.6.0 defaults to grade=core & cipher=aes (earlier cores defaulted to full & chacha). Upgrade both peers together or pass --compat-legacy-morph.' '内核 >=3.6.0 默认改为 grade=core 与 cipher=aes（旧版默认为 full 与 chacha）。请同步升级两端，或使用 --compat-legacy-morph 保持兼容。')"
+    fi
+  fi
 }
 read_url() { [[ -s "$URL_FILE" ]] || die "$(tr_msg "V3 is not configured" "尚未配置 V3")"; head -n 1 "$URL_FILE"; }
 load_meta() {
@@ -723,6 +792,9 @@ load_meta() {
   PORTAL_TLS_IDLE_MAX=''
   HANDSHAKE_TIMEOUT=''
   FLOW_SETUP_TIMEOUT=''
+  QUIC_UDP_QUEUE_BYTES=''
+  UDP_IDLE_TIMEOUT=''
+  TCP_DATA_BUF_SIZE=''
   [[ -r "$source" ]] || return 0
   local k v
   while IFS='=' read -r k v; do
@@ -731,6 +803,9 @@ load_meta() {
       PORTAL_TLS_IDLE_MAX) validate_runtime_setting PORTAL_TLS_IDLE_MAX "$v"; PORTAL_TLS_IDLE_MAX="$v" ;;
       HANDSHAKE_TIMEOUT) validate_runtime_setting HANDSHAKE_TIMEOUT "$v"; HANDSHAKE_TIMEOUT="$v" ;;
       FLOW_SETUP_TIMEOUT) validate_runtime_setting FLOW_SETUP_TIMEOUT "$v"; FLOW_SETUP_TIMEOUT="$v" ;;
+      QUIC_UDP_QUEUE_BYTES) validate_runtime_setting QUIC_UDP_QUEUE_BYTES "$v"; QUIC_UDP_QUEUE_BYTES="$v" ;;
+      UDP_IDLE_TIMEOUT) validate_runtime_setting UDP_IDLE_TIMEOUT "$v"; UDP_IDLE_TIMEOUT="$v" ;;
+      TCP_DATA_BUF_SIZE) validate_runtime_setting TCP_DATA_BUF_SIZE "$v"; TCP_DATA_BUF_SIZE="$v" ;;
       PUBLIC_HOST) PUBLIC_HOST="$v" ;;
       LANG) [[ "$v" != zh && "$v" != en ]] || LANG_CODE="$v" ;;
       NODE_NAME) NODE_NAME="$v" ;;
@@ -762,6 +837,9 @@ write_meta() {
   printf 'PORTAL_TLS_IDLE_MAX=%s\n' "$PORTAL_TLS_IDLE_MAX" >>"$staged"
   printf 'HANDSHAKE_TIMEOUT=%s\n' "$HANDSHAKE_TIMEOUT" >>"$staged"
   printf 'FLOW_SETUP_TIMEOUT=%s\n' "$FLOW_SETUP_TIMEOUT" >>"$staged"
+  [[ -z "$QUIC_UDP_QUEUE_BYTES" ]] || printf 'QUIC_UDP_QUEUE_BYTES=%s\n' "$QUIC_UDP_QUEUE_BYTES" >>"$staged"
+  [[ -z "$UDP_IDLE_TIMEOUT" ]] || printf 'UDP_IDLE_TIMEOUT=%s\n' "$UDP_IDLE_TIMEOUT" >>"$staged"
+  [[ -z "$TCP_DATA_BUF_SIZE" ]] || printf 'TCP_DATA_BUF_SIZE=%s\n' "$TCP_DATA_BUF_SIZE" >>"$staged"
   chown root:"$RUN_GROUP" "$staged"; chmod 640 "$staged"
   publish_file "$staged" "$META_FILE"
 }
@@ -1395,7 +1473,7 @@ print('shared_key: '+('changed (hidden)' if a.username!=b.username else 'unchang
 qa=dict(U.parse_qsl(a.query));qb=dict(U.parse_qsl(b.query))
 for k in ('pin','out','in'):
  if qa.get(k)!=qb.get(k):print(k+': changed (sensitive fields hidden)')
-print(json.dumps({'public_host':public,'memory_profile':memory,'morph_prelude':prelude,'morph_udp_prelude':udp_prelude or 'default',**runtime,'cipher':after.get('cipher') or 'chacha','grade':after.get('grade') or 'full'},ensure_ascii=False))
+print(json.dumps({'public_host':public,'memory_profile':memory,'morph_prelude':prelude,'morph_udp_prelude':udp_prelude or 'default',**runtime,'cipher':after.get('cipher') or 'aes','grade':after.get('grade') or 'core'},ensure_ascii=False))
 PY
   info "$(tr_msg 'Preview only. Applying configure will restart the service; supplied PEM files are staged into managed storage.' '仅预览。实际 configure 会重启服务；自备 PEM 文件会复制到托管目录。')"
 }
@@ -1435,7 +1513,7 @@ show_links() {
   local link_core=unknown
   [[ ! -s "$CURRENT_LINK/RELEASE-INFO" ]] || link_core="$(sed -n 's/^tag: //p' "$CURRENT_LINK/RELEASE-INFO")"
   v3_url links "$u" "$PUBLIC_HOST" "$pin" "$link_core"
-  shares="$(v3_url shares "$u" "$PUBLIC_HOST" "$NODE_NAME")"
+  shares="$(v3_url shares "$u" "$PUBLIC_HOST" "$NODE_NAME" "$COMPACT_LINKS")"
   printf '%s\n' "$(tr_msg 'Generic share links (Anywhere etc.):' '通用分享链接（Anywhere 等客户端）：')"
   printf '%s\n' "$shares"
   warn "$(tr_msg "If the tcp/udp variants share one port, import only ONE link - they differ only in the carrier." "若 tcp/udp 两条共用同一端口，任选一条导入即可——两者仅 carrier 参数不同。")"
@@ -1840,6 +1918,21 @@ installation_wizard() {
     warn "$(tr_msg 'Clients must use the Portal shared key and trust its certificate; generated client defaults alone cannot connect to an existing Portal.' '客户端必须与Portal使用相同密钥并信任其证书；客户端自动生成的默认密钥不能直接连接已有Portal。')"
   fi
   MORPH="$(prompt_choice "$(tr_msg 'Morph (must match peers; 0=off 1=on)' 'Morph（必须与对端一致；0=关 1=开）')" "$MORPH" 0 1)"
+  if [[ "$MORPH" == 1 ]]; then
+    local morph_preset=default
+    if [[ "$GRADE" == full && "$CIPHER" == chacha ]]; then morph_preset=legacy
+    elif [[ -n "$GRADE$CIPHER" ]]; then morph_preset=custom; fi
+    morph_preset="$(prompt_choice "$(tr_msg 'Morph profile: 1=default (v3.6+ core+aes) 2=legacy (<=v3.5 full+chacha) 3=custom' 'Morph预设：1=default（v3.6+ 默认 core+aes）2=legacy（兼容旧客户端 full+chacha）3=custom（自定义）')" "$morph_preset" default legacy custom)"
+    case "$morph_preset" in
+      default) GRADE=''; CIPHER='' ;;
+      legacy) GRADE=full; CIPHER=chacha ;;
+      custom)
+        GRADE="$(prompt_choice "$(tr_msg 'Morph grade (>=3.5.0; 1=default 2=core 3=full)' 'Morph档位（>=3.5.0；1=default 2=core 3=full）')" "${GRADE:-default}" default core full)"
+        [[ "$GRADE" != default ]] || GRADE=''
+        CIPHER="$(prompt_choice "$(tr_msg 'Morph cipher (>=3.4.0; 1=default 2=aes 3=chacha)' 'Morph算法（>=3.4.0；1=default 2=aes 3=chacha）')" "${CIPHER:-default}" default aes chacha)"
+        [[ "$CIPHER" != default ]] || CIPHER='' ;;
+    esac
+  else GRADE=''; CIPHER=''; fi
 }
 
 save_language() {
@@ -2045,8 +2138,10 @@ Nowhere V3 管理器 ${SCRIPT_VERSION}（通道 ${SCRIPT_CHANNEL}；Linux + syst
  --pin 64位小写hex --sni DNS --cert PEM --tls-key PEM
  --dial IP|auto --dial4 IP|auto --dial6 IP|auto（前者与后两者互斥）
  --memory-profile memory|balanced|throughput --morph-prelude fade|full8|low7
- --cipher chacha|aes（默认 chacha；AES 需内核 >=3.4.0，两端一致）
- --grade full|core（默认 full；core 需两端内核 >=3.5.0）
+ --cipher default|aes|chacha（3.6.0+默认 aes；需两端 >=3.4.0）
+ --grade default|core|full（3.6.0+默认 core；需两端 >=3.5.0）
+ --compat-legacy-morph（一键兼容<=v3.5旧客户端：morph=1&grade=full&cipher=chacha） --compact-links（省略默认参数的紧凑分享链接）
+ --quic-udp-queue-bytes default|BYTES --udp-idle-timeout default|MS/S --tcp-data-buf-size default|BYTES
  --morph-udp-prelude default|fade|full8|low7 (>=3.3.0)
  --egress-tls-pool-max / --portal-tls-idle-max default|1..1023 (>=3.3.0)
  --handshake-timeout / --flow-setup-timeout default|Nms|Ns (1ms..24h)
@@ -2092,8 +2187,10 @@ Usage: sudo bash nowhere-v3.sh [ACTION] [options] (omit sudo when already root);
  --pin 64-lowercase-hex --sni DNS --cert PEM --tls-key PEM
  --dial IP|auto --dial4 IP|auto --dial6 IP|auto (dial excludes dial4/dial6)
  --memory-profile memory|balanced|throughput --morph-prelude fade|full8|low7
- --cipher chacha|aes (default chacha; AES requires core >=3.4.0 on both peers)
- --grade full|core (default full; core requires core >=3.5.0 on both peers)
+ --cipher default|aes|chacha (3.6.0+ default aes; requires >=3.4.0 on both peers)
+ --grade default|core|full (3.6.0+ default core; requires >=3.5.0 on both peers)
+ --compat-legacy-morph (preset for <=v3.5 peers: morph=1&grade=full&cipher=chacha) --compact-links (omit default params in share links)
+ --quic-udp-queue-bytes default|BYTES --udp-idle-timeout default|MS/S --tcp-data-buf-size default|BYTES
  --morph-udp-prelude default|fade|full8|low7 (>=3.3.0)
  --egress-tls-pool-max / --portal-tls-idle-max default|1..1023 (>=3.3.0)
  --handshake-timeout / --flow-setup-timeout default|Nms|Ns (1ms..24h)
@@ -2224,8 +2321,13 @@ main() {
       --portal-tls-idle-max) PORTAL_TLS_IDLE_MAX="${2:?}"; [[ "$PORTAL_TLS_IDLE_MAX" != default ]] || PORTAL_TLS_IDLE_MAX=''; shift 2 ;;
       --handshake-timeout) HANDSHAKE_TIMEOUT="${2:?}"; [[ "$HANDSHAKE_TIMEOUT" != default ]] || HANDSHAKE_TIMEOUT=''; shift 2 ;;
       --flow-setup-timeout) FLOW_SETUP_TIMEOUT="${2:?}"; [[ "$FLOW_SETUP_TIMEOUT" != default ]] || FLOW_SETUP_TIMEOUT=''; shift 2 ;;
-      --cipher) CIPHER="${2:?}"; shift 2 ;;
-      --grade) GRADE="${2:?}"; shift 2 ;;
+      --quic-udp-queue-bytes) QUIC_UDP_QUEUE_BYTES="${2:?}"; [[ "$QUIC_UDP_QUEUE_BYTES" != default ]] || QUIC_UDP_QUEUE_BYTES=''; shift 2 ;;
+      --udp-idle-timeout) UDP_IDLE_TIMEOUT="${2:?}"; [[ "$UDP_IDLE_TIMEOUT" != default ]] || UDP_IDLE_TIMEOUT=''; shift 2 ;;
+      --tcp-data-buf-size) TCP_DATA_BUF_SIZE="${2:?}"; [[ "$TCP_DATA_BUF_SIZE" != default ]] || TCP_DATA_BUF_SIZE=''; shift 2 ;;
+      --cipher) CIPHER="${2:?}"; [[ "$CIPHER" != default ]] || CIPHER=''; shift 2 ;;
+      --grade) GRADE="${2:?}"; [[ "$GRADE" != default ]] || GRADE=''; shift 2 ;;
+      --compat-legacy-morph) MORPH=1; GRADE=full; CIPHER=chacha; shift ;;
+      --compact-links) COMPACT_LINKS=1; shift ;;
       --morph-udp-prelude) MORPH_UDP_PRELUDE="${2:?}"; [[ "$MORPH_UDP_PRELUDE" != default ]] || MORPH_UDP_PRELUDE=''; shift 2 ;;
       --libc) LIBC="${2:?}"; shift 2 ;;
       --keep-releases) KEEP_RELEASES="${2:?}"; shift 2 ;;
